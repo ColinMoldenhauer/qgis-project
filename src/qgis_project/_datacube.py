@@ -130,7 +130,7 @@ def resolve_subset(uri, subset) -> tuple[dict, dict]:
     core = _import("datacube_viewer.core")
     if not hasattr(core, "select_opening"):
         raise ImportError(
-            "A subset needs a qgis-datacube-viewer newer than 0.4, which chooses steps by "
+            "A subset needs qgis-datacube-viewer 0.5 or newer, which chooses steps by "
             "value: pip install --upgrade \"qgis-datacube-viewer[all]\""
         )
     pick_dataset = _import("datacube_viewer.provider.context").pick_dataset

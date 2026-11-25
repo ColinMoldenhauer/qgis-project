@@ -324,8 +324,8 @@ proj.add_datacube_layer("scene.zarr", variable=["red", "green", "blue"],
                         composite=True, style=RasterStyleMultiBandColor())
 ```
 
-`subset` keeps part of each non-spatial dimension, chosen by coordinate value
-as with xarray's `sel`. The plugin's sliders then step only through it, and the
+`subset` (needs qgis-datacube-viewer 0.5 or newer) keeps part of each
+non-spatial dimension, chosen by coordinate value as with xarray's `sel`. The plugin's sliders then step only through it, and the
 stretch spans only it:
 
 ```python
