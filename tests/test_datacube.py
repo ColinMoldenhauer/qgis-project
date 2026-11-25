@@ -54,6 +54,7 @@ def test_layer_from_path_netcdf_with_datacube_provider_is_a_datacube():
         ("level_strategy", "base"),
         ("level_name", "2"),
         ("composite", True),
+        ("subset", {"time": {"from": "2020"}}),
     ],
 )
 def test_layer_from_path_datacube_keyword_builds_datacube_layer(keyword, value):
@@ -88,6 +89,20 @@ def test_datacube_layer_json_round_trip():
     (restored,), _, _ = from_json(to_json([layer], "out.qgz"))
     assert restored == layer
 
+def test_a_subset_round_trips_through_json():
+    layer = DatacubeLayer(
+        "cube.zarr",
+        subset={"time": slice("2020-01", "2020-12"), "sensor": ["AMSR2", "SMAP"], "depth": 10},
+    )
+    (restored,), _, _ = from_json(to_json([layer], "out.qgz"))
+    assert restored == layer
+    assert restored.subset["time"] == {"from": "2020-01", "to": "2020-12"}
+
+def test_a_slice_becomes_a_range():
+    assert DatacubeLayer("c.zarr", subset={"t": slice(None, 5)}).subset == {"t": {"to": 5}}
+    with pytest.raises(ValueError, match="cannot have a step"):
+        DatacubeLayer("c.zarr", subset={"t": slice(0, 10, 2)})
+
 def test_raster_layer_provider_round_trip():
     layer = RasterLayer("url=cube.zarr&bands=elevation", provider="some_provider")
     (restored,), _, _ = from_dict(to_dict([layer], "out.qgz"))
@@ -121,6 +136,19 @@ def test_layer_uri_carries_every_field():
     assert uri.ref.label == "tag:v1"
     assert uri.bands == ("temperature",)
     assert dict(uri.indices) == {"time": 2, "sensor": 1}
+
+def test_layer_uri_carries_the_subset():
+    layer_uri = _layer_uri_with_subsets()
+    uri = layer_uri("cube.zarr", subset={"time": [3, 4, 5, 9], "sensor": (0,)})
+    assert dict(uri.subset) == {"time": (3, 4, 5, 9), "sensor": (0,)}
+
+def _layer_uri_with_subsets():
+    layeruri = pytest.importorskip("datacube_viewer.layeruri")
+    if not hasattr(layeruri, "decode_subset"):
+        pytest.skip("qgis-datacube-viewer predates subsets")
+    from qgis_project._datacube import layer_uri
+
+    return layer_uri
 
 def test_layer_uri_carries_the_rendering_options():
     pytest.importorskip("datacube_viewer.layeruri")
@@ -167,6 +195,63 @@ def test_layer_uri_follows_branch_main_by_default():
     uri = layer_uri("cube.zarr")
     assert uri.ref.label == "branch:main"
     assert uri.bands == ()
+
+def _resolve_both(datacube_nc, subset):
+    core = pytest.importorskip("datacube_viewer.core")
+    if not hasattr(core, "select_opening"):
+        pytest.skip("qgis-datacube-viewer predates choosing steps by value")
+    from qgis_project._datacube import layer_uri, resolve_subset
+
+    return resolve_subset(layer_uri(str(datacube_nc)), subset)
+
+def _resolve(datacube_nc, subset):
+    return _resolve_both(datacube_nc, subset)[0]
+
+def _opening(datacube_nc, subset):
+    return _resolve_both(datacube_nc, subset)[1]
+
+@pytest.mark.parametrize(
+    "subset, steps",
+    [
+        ({"from": "2024-02"}, (1, 2)),
+        ({"to": "2024-02-01"}, (0, 1)),
+        (["2024-02-29", "2024-01"], (0, 2)),
+        ("2024", (0, 1, 2)),
+    ],
+)
+def test_a_subset_is_chosen_by_date(datacube_nc, subset, steps):
+    assert _resolve(datacube_nc, {"time": subset}) == {"time": steps}
+
+@pytest.mark.parametrize(
+    "subset, opening",
+    [
+        ({"time": {"from": "2024-02", "at": "2024-02-29"}}, {"time": 2}),
+        ({"time": {"at": "2024-02"}}, {"time": 1}),
+        ({"time": {"from": "2024-02"}}, {}),
+    ],
+)
+def test_at_chooses_the_opening_step(datacube_nc, subset, opening):
+    assert _opening(datacube_nc, subset) == opening
+
+def test_an_at_outside_the_range_says_why(datacube_nc):
+    with pytest.raises(ValueError, match="opens at '2024-01-01', which lies outside it"):
+        _opening(datacube_nc, {"time": {"from": "2024-02", "at": "2024-01-01"}})
+
+@pytest.mark.parametrize(
+    "subset, message",
+    [
+        ({"tiem": "2024"}, "No dimension 'tiem'.*Its dimensions: time"),
+        ({"time": "2025"}, "'2025' is not on axis 'time'"),
+        ({"time": {"from": "2030"}}, "Nothing on 'time'"),
+    ],
+)
+def test_a_subset_off_the_cube_says_why(datacube_nc, subset, message):
+    with pytest.raises(ValueError, match=message):
+        _resolve(datacube_nc, subset)
+
+def test_a_subset_of_an_unreadable_store_is_a_value_error(tmp_path):
+    with pytest.raises(ValueError):
+        _resolve(tmp_path / "missing.zarr", {"time": "2024"})
 
 def test_list_datacube_variables(datacube_nc):
     pytest.importorskip("datacube_viewer.core")
@@ -298,6 +383,63 @@ def test_datacube_stretch_spans_the_whole_cube(datacube_project, datacube_nc):
     # The first time step alone runs from 0 to 47; the whole cube to 247.
     assert enhancement.minimumValue() == pytest.approx(0)
     assert enhancement.maximumValue() == pytest.approx(247)
+
+@pytest.mark.qgis
+def test_a_subset_reaches_the_provider_and_the_stretch(datacube_project, datacube_nc):
+    pytest.importorskip("datacube_viewer.core").select_opening  # noqa: B018
+    datacube_project.add_datacube_layer(
+        str(datacube_nc), variable="temperature", subset={"time": {"from": "2024-02"}}
+    )
+    (qgis_layer,) = _layers_by_name().values()
+    context = qgis_layer.dataProvider().context
+    assert dict(context.uri.subset) == {"time": (1, 2)}
+    assert context.view().indices == {"time": 1}, "opens on the subset's first step"
+    enhancement = qgis_layer.renderer().contrastEnhancement()
+    # Time steps 1 and 2 run from 100 to 247; the first step is left out.
+    assert enhancement.minimumValue() == pytest.approx(100)
+    assert enhancement.maximumValue() == pytest.approx(247)
+
+@pytest.mark.qgis
+def test_a_layer_opens_at_the_subsets_at(datacube_project, datacube_nc):
+    pytest.importorskip("datacube_viewer.core").select_opening  # noqa: B018
+    datacube_project.add_datacube_layer(
+        str(datacube_nc),
+        variable="temperature",
+        subset={"time": {"from": "2024-02", "at": "2024-02-29"}},
+    )
+    (qgis_layer,) = _layers_by_name().values()
+    context = qgis_layer.dataProvider().context
+    assert dict(context.uri.subset) == {"time": (1, 2)}
+    assert context.view().indices == {"time": 2}
+
+@pytest.mark.qgis
+def test_indices_and_at_for_one_dimension_add_nothing(datacube_project, datacube_nc, caplog):
+    pytest.importorskip("datacube_viewer.core").select_opening  # noqa: B018
+    datacube_project.add_datacube_layer(
+        str(datacube_nc),
+        variable="temperature",
+        indices={"time": 1},
+        subset={"time": {"at": "2024-02-29"}},
+    )
+    assert _layers_by_name() == {}
+    assert "give only one" in caplog.text
+
+@pytest.mark.qgis
+def test_a_subset_skips_variables_without_that_dimension(datacube_project, datacube_nc):
+    pytest.importorskip("datacube_viewer.core").select_opening  # noqa: B018
+    datacube_project.add_datacube_layer(str(datacube_nc), subset={"time": "2024-02-29"})
+    layers = _layers_by_name()
+    assert sorted(layers) == ["cube.nc : elevation", "cube.nc : temperature"]
+    assert all(layer.isValid() for layer in layers.values())
+
+@pytest.mark.qgis
+def test_a_subset_off_the_cube_adds_nothing(datacube_project, datacube_nc, caplog):
+    pytest.importorskip("datacube_viewer.core").select_opening  # noqa: B018
+    datacube_project.add_datacube_layer(
+        str(datacube_nc), variable="temperature", subset={"time": "2030"}
+    )
+    assert _layers_by_name() == {}
+    assert "'2030' is not on axis 'time'" in caplog.text
 
 @pytest.mark.qgis
 def test_datacube_explicit_limits_are_kept(datacube_project, datacube_nc):

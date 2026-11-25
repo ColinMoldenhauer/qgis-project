@@ -48,13 +48,16 @@ def layer_uri(
     resampling=None,
     level_strategy=None,
     level_name=None,
+    subset=None,
 ):
     """Parse the provider source for one store, dataset, variable and slice.
 
     *nodata* replaces the store's own nodata value (one number or a list; an
     empty list masks nothing); ``None`` follows the store. *crs* (an EPSG
     integer or any string QGIS reads) replaces the store's CRS. A *level_name*
-    without a *level_strategy* means ``"manual"``.
+    without a *level_strategy* means ``"manual"``. *subset* maps dimensions to
+    the indices kept along them, e.g. ``{"time": [3, 4, 5]}``; see
+    `resolve_subset` for choosing them by value.
 
     Returns a ``datacube_viewer.layeruri.LayerUri``; raises its ``UriError``
     (a ``ValueError``) on input the provider would reject.
@@ -74,6 +77,9 @@ def layer_uri(
         "levels": level_strategy,
         "level": level_name,
         "crs": f"EPSG:{crs}" if isinstance(crs, int) else crs,
+        "subset": ",".join(
+            f"{dim}={';'.join(str(int(i)) for i in steps)}" for dim, steps in (subset or {}).items()
+        ),
     }
     text = "&".join(
         f"{key}={quote(str(value), safe=':/')}" for key, value in fields.items() if value
@@ -108,6 +114,49 @@ def list_variables(file, dataset: str = "", ref: str | None = None) -> list[str]
     )
 
 
+def resolve_subset(uri, subset) -> tuple[dict, dict]:
+    """The indices *subset* keeps along each dimension of the store behind *uri*,
+    and the index each range's ``"at"`` opens on.
+
+    Returns ``(kept, opening)``: dimension to the tuple of indices kept, and
+    dimension to the opening index for the ranges that have an ``"at"``.
+
+    *subset* names the steps by coordinate value (see `DatacubeLayer.subset`);
+    the plugin matches them against the coordinates it decodes, so a value
+    means here what it shows as in its panel. Opens the store. Raises
+    `ValueError` for a store that cannot be read, a dimension the dataset does
+    not have, or a value that is not on it.
+    """
+    core = _import("datacube_viewer.core")
+    if not hasattr(core, "select_opening"):
+        raise ImportError(
+            "A subset needs a qgis-datacube-viewer newer than 0.4, which chooses steps by "
+            "value: pip install --upgrade \"qgis-datacube-viewer[all]\""
+        )
+    pick_dataset = _import("datacube_viewer.provider.context").pick_dataset
+    try:
+        handle = core.open_store(uri.store_uri, uri.effective_ref, kind=uri.kind)
+        info = core.describe_store(handle, crs_override=uri.crs_override)
+        dataset = pick_dataset(info, uri.dataset)
+    except core.DatacubeError as exc:
+        # The plugin's errors are not ValueErrors; the project logs those and
+        # carries on, so a store that cannot be read skips one layer, not all.
+        raise ValueError(getattr(exc, "detailed", str(exc))) from exc
+    kept, opening = {}, {}
+    for dim, selection in subset.items():
+        axis = dataset.axis(dim)
+        if axis is None:
+            have = ", ".join(a.name for a in dataset.axes) or "none"
+            raise ValueError(
+                f"No dimension {dim!r} to subset in {uri.store_uri}. Its dimensions: {have}."
+            )
+        kept[dim] = core.select_steps(axis, selection)
+        at = core.select_opening(axis, selection, kept[dim])
+        if at is not None:
+            opening[dim] = at
+    return kept, opening
+
+
 def source(layer) -> str:
     """The provider source for a single-variable `DatacubeLayer`.
 
@@ -127,6 +176,15 @@ def source(layer) -> str:
         level_strategy=layer.level_strategy,
         level_name=layer.level_name,
     )
+    if layer.subset:
+        kept, opening = resolve_subset(uri, layer.subset)
+        both = sorted(set(opening) & set(layer.indices))
+        if both:
+            raise ValueError(
+                f"Both indices and the subset's 'at' choose the opening step of "
+                f"{', '.join(map(repr, both))}; give only one."
+            )
+        uri = dataclasses.replace(uri, subset=kept, indices={**uri.indices, **opening})
     if layer.pin_snapshot:
         uri = _pinned(uri)
     return uri.encode()

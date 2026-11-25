@@ -324,6 +324,33 @@ proj.add_datacube_layer("scene.zarr", variable=["red", "green", "blue"],
                         composite=True, style=RasterStyleMultiBandColor())
 ```
 
+`subset` keeps part of each non-spatial dimension, chosen by coordinate value
+as with xarray's `sel`. The plugin's sliders then step only through it, and the
+stretch spans only it:
+
+```python
+proj.add_datacube_layer("cube.zarr", subset={
+    "time": {"from": "2020-03", "to": "2020-09"},  # a range, both ends included
+    "sensor": ["AMSR2", "SMAP"],                    # a list of values
+    "depth": 10,                                    # one value
+})
+proj.add_datacube_layer("cube.zarr", subset={"time": slice("2020", None)})  # 2020 on
+proj.add_datacube_layer("cube.zarr", subset={
+    "time": {"from": "2020-03", "to": "2020-09", "at": "2020-06"},  # opens in June
+})
+```
+
+Either end of a range may be left out. Dates may be partial: `"2020"` is the
+whole year, and `"to": "2020-09"` takes all of September. Numbers compare as
+numbers and names exactly; a dimension without coordinate values is addressed
+by position. A range's `"at"` is the step the layer opens on, the playhead of
+the plugin's subset slider, matched like the other values (`"2020-06"` is the
+first step in June); it must lie in the range. Without it the layer opens on
+the first step of the subset, unless `indices` says otherwise; `indices` and
+`"at"` for the same dimension are an error. A value the dimension does not have is an error: the layer is
+not added, and the log says what the dimension holds. A dimension that only
+some of the variables have applies to those.
+
 `pin_snapshot` fixes the layer to the snapshot `ref` points at when the project
 is built, so the project keeps showing that version as the branch moves on.
 `resampling` is `"average"` (default), `"nearest"` or `"bilinear"`;

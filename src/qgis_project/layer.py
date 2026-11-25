@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from functools import wraps
+from typing import Any
 import pickle
 
 from qgis_project.style import MeshStyle, RasterStyle, VectorLabels, VectorStyle
@@ -37,6 +38,7 @@ DATACUBE_KEYWORDS = (
     "level_strategy",
     "level_name",
     "composite",
+    "subset",
 )
 
 
@@ -304,8 +306,25 @@ class DatacubeLayer(RasterLayer):
         Empty (default) takes the first georeferenced dataset.
     indices : dict of str to int
         Slice shown for each non-spatial dimension, e.g. `{"time": 3}`.
-        Dimensions not listed show index 0. A dimension the variable does not
-        have, or an index outside it, is an error: the layer is not added.
+        Dimensions not listed show index 0, the first step of their
+        `subset`, or its `"at"`. A dimension the variable does not have, or an index outside
+        it or its subset, is an error: the layer is not added.
+    subset : dict of str to selection
+        Part of each non-spatial dimension the layer keeps, by coordinate
+        value, as with xarray's `sel`. The plugin's sliders then step only
+        through it, and the stretch across the cube spans only it. Per
+        dimension, either a range, `{"from": "2020-01", "to": "2020-12"}`
+        (both ends included, either one optional; `slice("2020-01",
+        "2020-12")` is turned into this), or a list of values,
+        `["AMSR2", "SMAP"]`, or one value. A range may also have an `"at"`:
+        the step the layer opens on, the playhead of the plugin's subset
+        slider, chosen by value like `indices` by position. It must lie in
+        the range, and it cannot be given together with an `indices` entry
+        for the same dimension. Dates may be partial: `"2020"` is
+        the whole year. Numbers compare as numbers, names exactly, and a
+        dimension without coordinate values is addressed by position. A value
+        that is not on the dimension is an error: the layer is not added.
+        Empty (default) keeps every step.
     ref : str or None
         Icechunk version: `"branch:main"`, `"tag:v1"`, `"snapshot:<id>"`, or a
         bare branch name. `None` follows branch `main`. Ignored by plain Zarr
@@ -340,7 +359,26 @@ class DatacubeLayer(RasterLayer):
     level_strategy: str | None = None
     level_name: str | None = None
     composite: bool = False
+    subset: dict[str, Any] = field(default_factory=dict)
     provider: str | None = DATACUBE_PROVIDER
+
+    def __post_init__(self):
+        # Ranges as plain data, so the layer survives the JSON the subprocess
+        # executor rebuilds it from: a slice would not, and a tuple would come
+        # back as a list, which means a list of values.
+        self.subset = {
+            dim: _range_from_slice(dim, selection) for dim, selection in self.subset.items()
+        }
+
+
+def _range_from_slice(dim: str, selection):
+    """A `slice` as the `{"from": ..., "to": ...}` range it means; anything else as is."""
+    if not isinstance(selection, slice):
+        return selection
+    if selection.step is not None:
+        raise ValueError(f"The subset of {dim!r} cannot have a step: {selection}.")
+    bounds = {"from": selection.start, "to": selection.stop}
+    return {key: value for key, value in bounds.items() if value is not None}
 
 
 @dataclass
