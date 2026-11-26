@@ -1,8 +1,10 @@
 name: Tests
 
+# Run by publish.yml before every release, which only builds and uploads once
+# every job here has passed; run by hand from the Actions tab at any time.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+  workflow_dispatch:
 
 jobs:
 
@@ -16,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # ubuntu-24.04, not -latest: Ubuntu 26.04 runners have no Python 3.9.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ["3.9", "3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +47,11 @@ jobs:
           # Reduce matrix: only run LTR + latest on each platform
           - os: windows-latest
             qgis: "3.34"
+        include:
+          # The 3.34 builds link libdraco.so.9 but do not pin draco, so the
+          # solver picks draco 1.5.9 (libdraco.so.11) and qgis.core fails to load.
+          - qgis: "3.34"
+            pins: '"draco<1.5.9"'
     steps:
       - uses: actions/checkout@v4
 
@@ -51,12 +59,15 @@ jobs:
         with:
           miniforge-version: latest
           activate-environment: qgis-test
-          channels: conda-forge,defaults
+          # conda-forge only: QGIS's libraries mixed with defaults' do not load.
+          channels: conda-forge
+          conda-remove-defaults: "true"
+          channel-priority: strict
 
       - name: Install QGIS ${{ matrix.qgis }} and deps
         shell: bash -l {0}
         run: |
-          mamba install -y "qgis=${{ matrix.qgis }}.*" numpy
+          mamba install -y "qgis=${{ matrix.qgis }}.*" numpy ${{ matrix.pins }}
           pip install -e ".[dev]"
 
       - name: Run integration tests
