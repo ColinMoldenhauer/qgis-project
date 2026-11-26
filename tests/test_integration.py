@@ -371,6 +371,60 @@ def test_mesh_slice_out_of_range_keeps_default(qgis_app, sample_2dm):
     project.exit()
 
 
+def _static_scalar(qgis_layer):
+    index = qgis_layer.staticScalarDatasetIndex()
+    group = qgis_layer.rendererSettings().activeScalarDatasetGroup()
+    return index.group() == group, index.dataset()
+
+
+def test_mesh_slice_shows_that_time_step(qgis_app, sample_2dm, sample_ugrid):
+    _skip_without_mdal(sample_2dm)
+    project = Project()
+    layer = MeshLayer(file=str(sample_ugrid), variable="depth", slice=2, style=MeshStyleScalar())
+    project.add_layer(layer)
+    qgis_layer = layer.qgis_layer
+    assert _static_scalar(qgis_layer) == (True, 2)
+    assert not qgis_layer.temporalProperties().isActive(), "a fixed step, not the project's time"
+    shown = qgis_layer.dataProvider().datasetValue(qgis_layer.staticScalarDatasetIndex(), 1)
+    assert shown.scalar() == 21.0  # depth = 10 * step + node
+    project.exit()
+
+
+def test_mesh_slice_survives_saving(qgis_app, sample_2dm, sample_ugrid, tmp_path):
+    from qgis.core import QgsProject
+    _skip_without_mdal(sample_2dm)
+    project = Project()
+    project.add_layer(
+        MeshLayer(file=str(sample_ugrid), variable="depth", slice=1, style=MeshStyleScalar())
+    )
+    path = tmp_path / "mesh.qgz"
+    project.save(str(path))
+    project.exit()
+
+    reopened = QgsProject()
+    assert reopened.read(str(path))
+    (qgis_layer,) = reopened.mapLayers().values()
+    assert _static_scalar(qgis_layer) == (True, 1)
+    assert not qgis_layer.temporalProperties().isActive()
+
+
+def test_mesh_slice_out_of_range_keeps_the_time_animation(
+    qgis_app, sample_2dm, sample_ugrid, caplog, monkeypatch
+):
+    import logging
+    _skip_without_mdal(sample_2dm)
+    # The package logger writes to stderr and does not propagate, so caplog,
+    # which listens on the root logger, would not see the warning.
+    monkeypatch.setattr(logging.getLogger("qgis_project"), "propagate", True)
+    project = Project()
+    layer = MeshLayer(file=str(sample_ugrid), variable="depth", slice=3, style=MeshStyleScalar())
+    project.add_layer(layer)
+    assert layer.qgis_layer.isValid()
+    assert layer.qgis_layer.temporalProperties().isActive()
+    assert "Time step 3 out of range" in caplog.text
+    project.exit()
+
+
 def test_mesh_layer_in_group(qgis_app, sample_2dm):
     from qgis.core import QgsLayerTreeGroup, QgsProject
     _skip_without_mdal(sample_2dm)

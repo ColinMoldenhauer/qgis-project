@@ -241,6 +241,53 @@ def sample_2dm(tmp_path_factory):
     return path
 
 
+@pytest.fixture(scope="session")
+def sample_ugrid(tmp_path_factory):
+    """A UGRID NetCDF mesh with three time steps: 4 nodes, 2 triangles.
+
+    ``depth`` on the nodes is ``10 * step + node``, so a value says which time
+    step is shown. Unlike ``sample_2dm`` its dataset group has more than one
+    dataset, which is what selecting a mesh slice needs. Requires ``netCDF4``.
+    """
+    try:
+        import numpy as np
+        import netCDF4
+    except ImportError:
+        pytest.skip("netCDF4 or numpy not available")
+
+    path = tmp_path_factory.mktemp("data") / "flood.nc"
+    with netCDF4.Dataset(str(path), "w") as ds:
+        ds.Conventions = "CF-1.6 UGRID-1.0"
+        ds.createDimension("node", 4)
+        ds.createDimension("face", 2)
+        ds.createDimension("max_face_nodes", 3)
+        ds.createDimension("time", 3)
+        mesh = ds.createVariable("mesh", "i4", ())
+        mesh.cf_role = "mesh_topology"
+        mesh.topology_dimension = 2
+        mesh.node_coordinates = "node_x node_y"
+        mesh.face_node_connectivity = "face_nodes"
+        x = ds.createVariable("node_x", "f8", ("node",))
+        x.standard_name = "projection_x_coordinate"
+        x[:] = [0.0, 1.0, 1.0, 0.0]
+        y = ds.createVariable("node_y", "f8", ("node",))
+        y.standard_name = "projection_y_coordinate"
+        y[:] = [0.0, 0.0, 1.0, 1.0]
+        faces = ds.createVariable("face_nodes", "i4", ("face", "max_face_nodes"))
+        faces.cf_role = "face_node_connectivity"
+        faces.start_index = 0
+        faces[:] = [[0, 1, 2], [0, 2, 3]]
+        t = ds.createVariable("time", "f8", ("time",))
+        t.standard_name = "time"
+        t.units = "hours since 2020-01-01 00:00:00"
+        t[:] = [0.0, 1.0, 2.0]
+        depth = ds.createVariable("depth", "f8", ("time", "node"))
+        depth.mesh = "mesh"
+        depth.location = "node"
+        depth[:] = 10.0 * np.arange(3)[:, None] + np.arange(4)[None, :]
+    return path
+
+
 _GEOJSON_FC = {
     "type": "FeatureCollection",
     "features": [

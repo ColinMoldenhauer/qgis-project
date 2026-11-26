@@ -308,13 +308,12 @@ class Project:
             return
 
         settings = qgis_layer.rendererSettings()
-        targets = (
-            (settings.activeScalarDatasetGroup(), qgis_layer.setStaticScalarDatasetIndex),
-            (settings.activeVectorDatasetGroup(), qgis_layer.setStaticVectorDatasetIndex),
-        )
-        # The static index only counts while the layer is not time-animated.
-        qgis_layer.temporalProperties().setIsActive(False)
-        for group, set_static in targets:
+        targets = {
+            "scalar": settings.activeScalarDatasetGroup(),
+            "vector": settings.activeVectorDatasetGroup(),
+        }
+        static = {}
+        for kind, group in targets.items():
             if group < 0:
                 continue
             count = qgis_layer.datasetCount(QgsMeshDatasetIndex(group, 0))
@@ -324,7 +323,37 @@ class Project:
                     f"'{layer.get_layer_name()}' ({count} datasets); keeping the default."
                 )
                 continue
-            set_static(QgsMeshDatasetIndex(group, step))
+            static[kind] = step
+        if static:
+            Project._set_static_datasets(qgis_layer, **static)
+
+    @staticmethod
+    def _set_static_datasets(qgis_layer, **steps):
+        """Make the mesh show dataset ``steps["scalar"]`` / ``steps["vector"]`` of
+        its active groups, instead of following the project's time.
+
+        `QgsMeshLayer.setStaticScalarDatasetIndex` and its vector twin are not in
+        QGIS's Python API (`SIP_SKIP`), so the indices go in through the layer's
+        own XML, the `static-active-dataset` element a project saves them in.
+        Reading that XML back switches time animation on again, and the static
+        indices only count while it is off.
+        """
+        from qgis.core import QgsReadWriteContext
+        from qgis.PyQt.QtXml import QDomDocument
+
+        doc = QDomDocument("qgis")
+        node = doc.createElement("maplayer")
+        doc.appendChild(node)
+        context = QgsReadWriteContext()
+        qgis_layer.writeXml(node, doc, context)
+        element = node.firstChildElement("static-active-dataset")
+        if element.isNull():
+            element = doc.createElement("static-active-dataset")
+            node.appendChild(element)
+        for kind, step in steps.items():
+            element.setAttribute(kind, str(step))
+        qgis_layer.readXml(node, context)
+        qgis_layer.temporalProperties().setIsActive(False)
 
     def _add_layer(self, layer: Layer | WebLayer):
         """Add a layer to the project, expanding multi-variable NetCDF files and datacubes."""
